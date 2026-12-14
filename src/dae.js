@@ -166,20 +166,18 @@ function parseSources(doc) {
   return inputs;
 }
 
-function readSkin(skin, inputs, binds) {
+function readSkin(skin, inputs) {
   const { JOINT, INV_BIND_MATRIX } = inputs(all(skin, 'joints')[0]);
   const shape = all(skin, 'bind_shape_matrix')[0];
   const base = shape ? transpose(floats(shape)) : identity;
-  JOINT.data.forEach(([name], i) => {
-    const value = multiply(transpose(INV_BIND_MATRIX.data[i]), base);
-    assert(!binds.has(name) || near(binds.get(name), value, 1e-5), `Разные привязки ${name}`);
-    binds.set(name, value);
-  });
+  const binds = JOINT.data.map(([name], i) => ({
+    name, matrix: multiply(transpose(INV_BIND_MATRIX.data[i]), base)
+  }));
   const weights = all(skin, 'vertex_weights')[0];
   const info = inputs(weights);
   const pairs = floats(all(weights, 'v')[0]);
   let cursor = 0;
-  return floats(all(weights, 'vcount')[0]).map(count => {
+  const vertices = floats(all(weights, 'vcount')[0]).map(count => {
     assert(count >= 0 && count <= 4, 'SCW допускает до 4 весов на вершину');
     return Array.from({ length: count }, () => {
       const joint = info.JOINT.data[pairs[cursor + info.JOINT.offset]][0];
@@ -188,6 +186,7 @@ function readSkin(skin, inputs, binds) {
       return [joint, weight];
     });
   });
+  return { vertices, binds };
 }
 
 function readTriangles(element, inputs, weights, materials) {
@@ -226,17 +225,19 @@ export function readDae(buffer) {
   const meshes = new Map();
   const skins = new Map();
   for (const skin of all(doc, 'skin')) {
-    skins.set(attr(skin, 'source').slice(1), readSkin(skin, inputs, binds));
+    skins.set(attr(skin, 'source').slice(1), readSkin(skin, inputs));
   }
   const materials = new Map(all(doc, 'material').map(m => [attr(m, 'id'), attr(m, 'name')]));
   for (const instance of all(doc, 'instance_material')) {
     materials.set(attr(instance, 'symbol'), materials.get(attr(instance, 'target').slice(1)));
   }
   for (const geo of all(doc, 'geometry')) {
-    const weights = skins.get(attr(geo, 'id')) ?? [];
+    const skin = skins.get(attr(geo, 'id'));
     const triangles = all(geo, 'triangles');
     assert(triangles.length, 'Сохраните модель с триангуляцией');
-    meshes.set(attr(geo, 'name'), triangles.map(t => readTriangles(t, inputs, weights, materials)));
+    const name = attr(geo, 'name');
+    meshes.set(name, triangles.map(t => readTriangles(t, inputs, skin?.vertices ?? [], materials)));
+    binds.set(name, skin?.binds ?? []);
   }
   const names = new Map();
   for (const node of all(doc, 'node')) {

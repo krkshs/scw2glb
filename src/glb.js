@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Document, NodeIO } from '@gltf-transform/core';
-import { blend, identity, inverse, near, paths, pose, unit } from './math.js';
+import { blend, identity, inverse, multiply, near, paths, pose, unit } from './math.js';
 import { expandGroup, rigFor } from './scw.js';
 
 const io = new NodeIO();
@@ -26,24 +26,26 @@ export async function writeGlb(model, reference, name, metadata) {
     const parent = bone.parent ? nodes.get(bone.parent) : scene;
     parent.addChild(nodes.get(bone.name));
   }
-  const jointIds = new Map(rig.joints.map(({ name }, i) => [name, i]));
   const roots = rig.joints.filter(joint => !joint.parent);
-  const skin = doc.createSkin();
-  if (roots.length === 1) {
-    const root = nodes.get(roots[0].name);
-    skin.setName(root.getName()).setSkeleton(root);
-  }
-  const binds = [];
-  for (const joint of rig.joints) {
-    skin.addJoint(nodes.get(joint.name));
-    binds.push(...(rig.bind.get(joint.name) ?? inverse(rig.world.get(joint.name)) ?? identity));
-  }
-  skin.setInverseBindMatrices(accessor('MAT4', binds));
 
   for (const geo of model.meshes) {
     const mesh = doc.createMesh(geo.name);
     const node = doc.createNode(geo.name).setMesh(mesh);
-    if (geo.joints.length) node.setSkin(skin);
+    const jointIds = new Map(geo.joints.map(({ name }, i) => [name, i]));
+    if (geo.joints.length) {
+      const skin = doc.createSkin();
+      if (roots.length === 1) {
+        const root = nodes.get(roots[0].name);
+        skin.setName(root.getName()).setSkeleton(root);
+      }
+      const binds = [];
+      for (const joint of geo.joints) {
+        skin.addJoint(nodes.get(joint.name));
+        binds.push(...multiply(joint.bind, geo.shape ?? identity));
+      }
+      skin.setInverseBindMatrices(accessor('MAT4', binds));
+      node.setSkin(skin);
+    }
     scene.addChild(node);
     for (const group of geo.groups) {
       const { vertices, indices, material } = expandGroup(geo, group);
@@ -183,15 +185,11 @@ export async function readGlb(buffer) {
     const key = name || mesh.getName();
     assert(!meshes.has(key), `Повтор меша ${key}`);
     meshes.set(key, mesh.listPrimitives().map(primitive => readGroup(primitive, jointNames)));
-  }
-  for (const skin of root.listSkins()) {
-    const matrices = skin.getInverseBindMatrices();
-    skin.listJoints().forEach((joint, i) => {
-      const value = matrices?.getElement(i, []) ?? identity;
-      const name = joint.getName();
-      assert(!binds.has(name) || near(binds.get(name), value, 0.0001), `Разные матрицы ${name}`);
-      binds.set(name, value);
-    });
+    const skin = node.getSkin();
+    const matrices = skin?.getInverseBindMatrices();
+    binds.set(key, skin?.listJoints().map((joint, i) => ({
+      name: joint.getName(), matrix: matrices?.getElement(i, []) ?? identity
+    })) ?? []);
   }
   assert(root.listAnimations().length <= 1, 'Сохраните каждую анимацию отдельным GLB');
   for (const channel of root.listAnimations()[0]?.listChannels() ?? []) {

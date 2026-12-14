@@ -81,19 +81,22 @@ export function updateFrames(node, frames) {
   }
 }
 
-function readGeometry(r) {
+function readGeometry(r, version) {
   const name = r.text();
   const group = r.text();
+  const transform = version === 1 ? transpose(r.list(16, () => r.float())) : identity;
+  assert(near(transform, identity), `Преобразование GEOM SC3D v${version} в ${name} не поддерживается`);
   const sources = r.list(r.uint(1), () => {
     const semantic = r.text();
     const offset = r.uint(1);
     const set = r.uint(1);
     const width = r.uint(1);
-    const scale = r.float();
+    const storedScale = r.float();
+    const scale = version === 1 ? storedScale / quant : storedScale;
     assert(width > 0 && width <= 4 && scale >= 0, `Неверный поток ${semantic}`);
     const count = r.uint(4);
     const start = r.offset;
-    const data = r.list(count, () => r.list(width, () => r.int16() * scale / quant));
+    const data = r.list(count, () => r.list(width, () => r.int16() * scale / (version === 1 ? 1 : quant)));
     return { semantic, offset, set, width, scale, data, start };
   }).sort((a, b) => a.offset - b.offset);
   assert.equal(sources.map(s => `${s.semantic}:${s.width}`).join(' '), 'POSITION:3 NORMAL:3 TEXCOORD:2',
@@ -123,16 +126,17 @@ function readGeometry(r) {
     return { material, corners };
   });
   r.end();
-  return { name, group, sources, shape, joints, weights, groups };
+  return { name, group, transform, sources, shape, joints, weights, groups };
 }
 
-function writeGeometry(geo, original) {
+function writeGeometry(geo, original, version) {
   if (geo.patches) {
     const result = Buffer.from(original);
     for (const { source, index, values } of geo.patches) {
       values.forEach((value, i) => {
         const address = source.start + (index * source.width + i) * 2;
-        result.writeInt16BE(Math.round(value * quant / source.scale), address);
+        const factor = version === 1 ? 1 : quant;
+        result.writeInt16BE(Math.round(value * factor / source.scale), address);
       });
     }
     return result;
@@ -140,6 +144,7 @@ function writeGeometry(geo, original) {
   const w = new Writer();
   w.text(geo.name);
   w.text(geo.group);
+  if (version === 1) transpose(geo.transform).forEach(value => w.float(value));
   w.uint(geo.sources.length, 1);
   for (const source of geo.sources) {
     w.text(source.semantic);
@@ -147,11 +152,11 @@ function writeGeometry(geo, original) {
     w.uint(source.set, 1);
     w.uint(source.width, 1);
     const max = source.data.reduce((max, row) => Math.max(max, ...row.map(Math.abs)), 0);
-    const scale = Math.fround(Math.max(max, source.scale)) || 1;
-    w.float(scale);
+    const scale = Math.fround(Math.max(max / (version === 1 ? 32767 : 1), source.scale)) || 1;
+    w.float(version === 1 ? scale * quant : scale);
     w.uint(source.data.length, 4);
     for (const row of source.data) {
-      for (const value of row) w.int16(Math.round(value * quant / scale));
+      for (const value of row) w.int16(Math.round(value * (version === 1 ? 1 : quant) / scale));
     }
   }
   const writeMatrix = values => transpose(values).forEach(value => w.float(value));
@@ -186,7 +191,8 @@ function writeGeometry(geo, original) {
 export function readScw(buffer) {
   const blocks = unpack(buffer);
   const header = new Reader(blocks[0].data);
-  assert.equal(header.uint(), 2, 'Поддерживается SC3D версии 2');
+  const version = header.uint();
+  assert([1, 2].includes(version), `Поддерживается SC3D версии 1 и 2, получена версия ${version}`);
   const fps = header.uint();
   const start = header.uint();
   const end = header.uint();
@@ -200,7 +206,7 @@ export function readScw(buffer) {
       nodes = r.list(r.uint(), () => readNode(r));
       r.end();
     } else if (block.type === 'GEOM') {
-      meshes.push(readGeometry(r));
+      meshes.push(readGeometry(r, version));
     } else if (block.type === 'MATE') {
       const name = r.text();
       const shader = r.text();
@@ -220,7 +226,7 @@ export function readScw(buffer) {
   }
   const animated = !meshes.length || nodes.some(node => node.frames.length > 1);
   if (animated) assert(fps > 0, 'Нулевой FPS');
-  return { blocks, fps, start, end, meshes, materials, nodes, byName, animated };
+  return { blocks, version, fps, start, end, meshes, materials, nodes, byName, animated };
 }
 
 export function writeScw(model, changed = new Set()) {
@@ -229,7 +235,7 @@ export function writeScw(model, changed = new Set()) {
     if (block.type === 'NODE') return { type: 'NODE', data: writeNodes(model.nodes) };
     if (block.type === 'GEOM') {
       const mesh = model.meshes[index++];
-      if (changed.has(mesh.name)) return { type: 'GEOM', data: writeGeometry(mesh, block.data) };
+      if (changed.has(mesh.name)) return { type: 'GEOM', data: writeGeometry(mesh, block.data, model.version) };
     }
     return block;
   });
@@ -245,9 +251,7 @@ export function rigFor(model, reference = model) {
   for (const mesh of reference.meshes) {
     for (const joint of mesh.joints) {
       const value = multiply(joint.bind, mesh.shape ?? identity);
-      assert(!bind.has(joint.name) || near(bind.get(joint.name), value, 1e-5),
-        `Разные матрицы привязки кости ${joint.name}`);
-      bind.set(joint.name, value);
+      if (!bind.has(joint.name)) bind.set(joint.name, value);
     }
   }
   const world = new Map();

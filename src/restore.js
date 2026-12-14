@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { identity, matrix, near, paths, pose, sample, unit } from './math.js';
+import { identity, matrix, multiply, near, paths, pose, sample, unit } from './math.js';
 import { expandGroup, rigFor, updateFrames, writeScw } from './scw.js';
+
+const quant = 32512;
 
 function weightsFor(vertex, mesh) {
   const pairs = new Map();
@@ -31,7 +33,7 @@ function sameWeights(a, b) {
 }
 
 // При сохранённых индексах меняем только нужные int16, сохраняя исходные веса и швы.
-function findPatches(mesh, groups, external) {
+function findPatches(mesh, groups, external, version) {
   const changes = new Map();
   const tolerance = external ? [1e-5, 0.0006, 1e-6] : [1e-6, 1e-6, 1e-6];
   for (const [i, group] of groups.entries()) {
@@ -49,7 +51,8 @@ function findPatches(mesh, groups, external) {
         const source = mesh.sources[k];
         const key = `${k}/${index}`;
         const values = near(vectors[k], old[k], tolerance[k]) ? null : vectors[k];
-        if (values && (!source.scale || values.some(v => Math.abs(v) > source.scale))) return null;
+        const limit = source.scale * (version === 1 ? 32767 : 1);
+        if (values && (!limit || values.some(v => Math.abs(v) > limit))) return null;
         if (changes.has(key)) {
           const previous = changes.get(key).values;
           if (Boolean(values) !== Boolean(previous) || (values && !near(previous, values, tolerance[k]))) return null;
@@ -62,7 +65,7 @@ function findPatches(mesh, groups, external) {
   return [...changes.values()].filter(change => change.values);
 }
 
-function restoreMesh(mesh, incoming, external) {
+function restoreMesh(mesh, incoming, external, version) {
   assert(incoming?.length === mesh.groups.length, `Изменился набор материалов или отсутствует ${mesh.name}`);
   const remaining = [...incoming];
   const groups = mesh.groups.map(group => {
@@ -78,7 +81,7 @@ function restoreMesh(mesh, incoming, external) {
     assert(item.indices.every(id => Number.isInteger(id) && item.vertices[id]), `Индексы вне ${mesh.name}`);
     return item;
   });
-  mesh.patches = findPatches(mesh, groups, external);
+  mesh.patches = findPatches(mesh, groups, external, version);
   if (mesh.patches) return mesh.patches.length > 0;
 
   // В SCW индексы позиции, нормали и UV независимы. Швы UV не должны разрывать веса.
@@ -179,12 +182,15 @@ export function restore(model, scene) {
         `Изменена исходная поза ${node.name}. Сохраните скелет в исходной позе`);
     }
   }
-  for (const [joint, bind] of rig.bind) {
-    const value = scene.binds.get(joint);
-    assert(value && near(bind, value, 0.0001), `Изменилась матрица привязки ${joint}`);
-  }
   for (const mesh of model.meshes) {
-    if (restoreMesh(mesh, scene.meshes.get(mesh.name), external)) changed.add(mesh.name);
+    const actual = scene.binds.get(mesh.name) ?? [];
+    assert.equal(actual.length, mesh.joints.length, `Изменился набор привязок ${mesh.name}`);
+    for (const joint of mesh.joints) {
+      const value = actual.find(item => item.name === joint.name)?.matrix;
+      const matrixValue = multiply(joint.bind, mesh.shape ?? identity);
+      assert(value && near(matrixValue, value, 0.0001), `Изменилась матрица привязки ${mesh.name}/${joint.name}`);
+    }
+    if (restoreMesh(mesh, scene.meshes.get(mesh.name), external, model.version)) changed.add(mesh.name);
   }
   return { buffer: writeScw(model, changed), meshes: [...changed], animated };
 }

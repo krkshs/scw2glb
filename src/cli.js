@@ -88,7 +88,7 @@ async function batch(files, action) {
 }
 
 async function main(args) {
-  say(`\n  ${project.name.toUpperCase()} v${project.version}   |   SC3D v2
+  say(`\n  ${project.name.toUpperCase()} v${project.version}   |   SC3D v1/v2
   Создатель   ${project.author}
   GitHub      ${project.homepage}\n`);
 
