@@ -5,6 +5,7 @@ import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import project from '../package.json' with { type: 'json' };
 import { convertBack, convertScw } from './convert.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -87,10 +88,13 @@ async function batch(files, action) {
 }
 
 async function main(args) {
+  say(`\n  ${project.name.toUpperCase()} v${project.version}   |   SC3D v2
+  Создатель   ${project.author}
+  GitHub      ${project.homepage}\n`);
+
   const menu = ['exit', 'both', 'from-glb', 'from-dae', 'verify', 'glb', 'dae'];
   if (!args.length) {
-    say(`\n  SCW2GLB   |   SC3D v2\n
-  1   SCW → GLB и DAE
+    say(`  1   SCW → GLB и DAE
   2   GLB → SCW
   3   DAE → SCW
   4   Проверить побайтное восстановление в обоих форматах

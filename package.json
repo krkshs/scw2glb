@@ -1,6 +1,8 @@
 {
   "name": "scw2glb",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "author": "krkshs",
+  "homepage": "https://github.com/krkshs/scw2glb",
   "private": true,
   "type": "module",
   "engines": {
