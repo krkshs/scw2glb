@@ -1,0 +1,22 @@
+{
+  "name": "scw2glb",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "node --test",
+    "verify": "node src/cli.js verify"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@xmldom/xmldom": "0.9.12",
+    "gl-matrix": "3.4.4"
+  },
+  "devDependencies": {
+    "gltf-validator": "2.0.0-dev.3.10"
+  }
+}
