@@ -39,6 +39,21 @@ for (const format of ['glb', 'dae']) {
   }
 }
 
+test('Одноимённые арматура и корневая кость после экспорта из Blender', async () => {
+  const doc = await io.readBinary(await convertScw(idle, 'glb', 'bibi_idle', geo));
+  const root = doc.getRoot();
+  const skin = root.listSkins()[0];
+  const bone = skin.getSkeleton();
+  assert.equal(skin.getName(), 'CHARACTER');
+  assert.equal(bone.getName(), skin.getName());
+  const scene = root.getDefaultScene();
+  scene.removeChild(bone);
+  scene.addChild(doc.createNode(skin.getName()).addChild(bone));
+  root.setExtras({});
+  const result = await convertBack(Buffer.from(await io.writeBinary(doc)), 'glb', idle);
+  assert(result.buffer.equals(idle));
+});
+
 test('Изменение вершины GLB после удаления метаданных', async () => {
   const doc = await io.readBinary(await convertScw(geo, 'glb', 'bibi_geo'));
   doc.getRoot().setExtras({});

@@ -27,14 +27,17 @@ export async function writeGlb(model, reference, name, metadata) {
     parent.addChild(nodes.get(bone.name));
   }
   const jointIds = new Map(rig.joints.map(({ name }, i) => [name, i]));
-  const skin = doc.createSkin('SCW');
+  const roots = rig.joints.filter(joint => !joint.parent);
+  const skin = doc.createSkin();
+  if (roots.length === 1) {
+    const root = nodes.get(roots[0].name);
+    skin.setName(root.getName()).setSkeleton(root);
+  }
   const binds = [];
   for (const joint of rig.joints) {
     skin.addJoint(nodes.get(joint.name));
     binds.push(...(rig.bind.get(joint.name) ?? inverse(rig.world.get(joint.name)) ?? identity));
   }
-  const roots = rig.joints.filter(joint => !joint.parent);
-  if (roots.length === 1) skin.setSkeleton(nodes.get(roots[0].name));
   skin.setInverseBindMatrices(accessor('MAT4', binds));
 
   for (const geo of model.meshes) {
@@ -152,22 +155,34 @@ export async function readGlb(buffer) {
   const meshes = new Map();
   const tracks = new Map();
   const binds = new Map();
+  // Blender может дать объекту арматуры и корневой кости одно имя.
+  const joints = new Set(root.listSkins().flatMap(skin => skin.listJoints()));
+  const wrappers = new Set();
+  for (const joint of joints) {
+    const parent = joint.getParentNode();
+    if (parent && !joints.has(parent) && !parent.getParentNode() && !parent.getMesh() &&
+        parent.getName() === joint.getName() && near(parent.getMatrix(), identity)) {
+      wrappers.add(parent);
+    }
+  }
   for (const node of root.listNodes()) {
+    if (wrappers.has(node)) continue;
     const name = node.getName();
     const mesh = node.getMesh();
     if (!mesh) {
       assert(!nodes.has(name), `Повтор узла ${name}`);
+      const parent = node.getParentNode();
       nodes.set(name, {
-        parent: node.getParentNode()?.getName() ?? '', translation: node.getTranslation(),
+        parent: wrappers.has(parent) ? '' : parent?.getName() ?? '', translation: node.getTranslation(),
         rotation: node.getRotation(), scale: node.getScale()
       });
       continue;
     }
     assert(near(node.getWorldMatrix(), identity, 1e-4), `Примените трансформации объекта ${name}`);
-    const joints = node.getSkin()?.listJoints().map(joint => joint.getName()) ?? [];
+    const jointNames = node.getSkin()?.listJoints().map(joint => joint.getName()) ?? [];
     const key = name || mesh.getName();
     assert(!meshes.has(key), `Повтор меша ${key}`);
-    meshes.set(key, mesh.listPrimitives().map(primitive => readGroup(primitive, joints)));
+    meshes.set(key, mesh.listPrimitives().map(primitive => readGroup(primitive, jointNames)));
   }
   for (const skin of root.listSkins()) {
     const matrices = skin.getInverseBindMatrices();
@@ -180,6 +195,7 @@ export async function readGlb(buffer) {
   }
   assert(root.listAnimations().length <= 1, 'Сохраните каждую анимацию отдельным GLB');
   for (const channel of root.listAnimations()[0]?.listChannels() ?? []) {
+    assert(!wrappers.has(channel.getTargetNode()), 'Анимацию объекта арматуры перенесите на корневую кость');
     const name = channel.getTargetNode().getName();
     if (!tracks.has(name)) tracks.set(name, []);
     tracks.get(name).push(readTrack(channel));
